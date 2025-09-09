@@ -1,27 +1,36 @@
 import re
 import json
 from typing import Dict, Optional
+from datetime import datetime
+
 from models.lead_data import LeadData
 from utils.logging_setup import setup_logging
-from datetime import datetime
 from tools.supabase_tools import upsert_lead
 
 logger = setup_logging()
 
-async def extract_lead_info(message: str, remotejid: Optional[str] = None, pushName: Optional[str] = None, metadata: Optional[Dict] = None) -> str:
-    """Extract patient information from a message and metadata, return as JSON."""
-    logger.debug(f"Executing extract_lead_info for message: {message}, remotejid: {remotejid}, pushName: {pushName}, metadata: {metadata}")
+
+async def extract_lead_info(
+    message: str,
+    remotejid: Optional[str] = None,
+    pushName: Optional[str] = None,
+    metadata: Optional[Dict] = None,
+) -> str:
+    """Extrai informações de paciente de uma mensagem/metadata e retorna JSON."""
+    logger.debug(
+        f"Executing extract_lead_info for message: {message}, remotejid: {remotejid}, pushName: {pushName}, metadata: {metadata}"
+    )
     try:
         lead_data = LeadData(remotejid=remotejid)
         extracted_data = {"remotejid": remotejid}
         metadata = metadata or {}
 
-        # Use metadata fields if available
+        # --- Use metadata fields se disponíveis ---
         if metadata.get("name"):
             lead_data.nome_cliente = metadata["name"].capitalize()
             extracted_data["nome_cliente"] = lead_data.nome_cliente
         if metadata.get("cpf"):
-            lead_data.cpf_cnpj = ''.join(filter(str.isdigit, metadata["cpf"]))
+            lead_data.cpf_cnpj = "".join(filter(str.isdigit, metadata["cpf"]))
             extracted_data["cpf_cnpj"] = lead_data.cpf_cnpj
         if metadata.get("birth_date"):
             lead_data.data_nascimento = metadata["birth_date"]
@@ -30,40 +39,44 @@ async def extract_lead_info(message: str, remotejid: Optional[str] = None, pushN
             lead_data.email = metadata["email"]
             extracted_data["email"] = lead_data.email
         if metadata.get("gender"):
-            lead_data.gender = metadata["gender"].upper()
-            extracted_data["gender"] = lead_data.gender
-        if metadata.get("doctor_name"):  # Safe handling of doctor_name
+            extracted_data["gender"] = metadata["gender"].upper()
+        if metadata.get("doctor_name"):
             lead_data.medico = metadata["doctor_name"]
             extracted_data["medico"] = lead_data.medico
         if metadata.get("appointment_datetime"):
-            lead_data.data_horario = metadata["appointment_datetime"]
-            extracted_data["data_horario"] = lead_data.data_horario
+            # ✅ unificado: usar appointment_datetime
+            try:
+                s = str(metadata["appointment_datetime"]).strip().replace("Z", "+00:00")
+                lead_data.appointment_datetime = datetime.fromisoformat(s)
+                extracted_data["appointment_datetime"] = lead_data.appointment_datetime.isoformat()
+            except Exception:
+                lead_data.appointment_datetime = None
         if metadata.get("especialidade"):
-            lead_data.consulta_type = "otorrino" if "otorrino" in metadata["especialidade"].lower() else "fonoaudiologia"
+            espec = metadata["especialidade"].lower()
+            lead_data.consulta_type = "otorrino" if "otorrino" in espec else "fonoaudiologia"
             extracted_data["consulta_type"] = lead_data.consulta_type
 
-        # Regex patterns for structured fields
+        # --- Regex patterns para campos estruturados ---
         patterns = {
-            "email": r'[\w\.-]+@[\w\.-]+\.\w+',
-            "cep": r'\d{5}-?\d{3}',
-            "data_nascimento": r'\b(\d{2}/\d{2}/\d{4})\b',
-            "cpf_cnpj": r'\b(\d{3}\.\d{3}\.\d{3}-\d{2}|\d{11})\b'
+            "email": r"[\w\.-]+@[\w\.-]+\.\w+",
+            "cep": r"\d{5}-?\d{3}",
+            "data_nascimento": r"\b(\d{2}/\d{2}/\d{4})\b",
+            "cpf_cnpj": r"\b(\d{3}\.\d{3}\.\d{3}-\d{2}|\d{11})\b",
         }
 
-        # Extract structured fields from message if not in metadata
         for field, pattern in patterns.items():
             if field not in extracted_data:
                 match = re.search(pattern, message, re.IGNORECASE)
                 if match:
                     value = match.group(0)
                     if field == "cpf_cnpj":
-                        value = ''.join(filter(str.isdigit, value))
+                        value = "".join(filter(str.isdigit, value))
                     extracted_data[field] = value
                     setattr(lead_data, field, value)
 
-        # Extract nome_cliente from message if not in metadata
+        # --- Nome do cliente ---
         if not lead_data.nome_cliente:
-            name_match = re.search(r'nome:\s*([^\n,]+)', message, re.IGNORECASE)
+            name_match = re.search(r"nome:\s*([^\n,]+)", message, re.IGNORECASE)
             if name_match:
                 lead_data.nome_cliente = name_match.group(1).strip().capitalize()
                 extracted_data["nome_cliente"] = lead_data.nome_cliente
@@ -76,15 +89,15 @@ async def extract_lead_info(message: str, remotejid: Optional[str] = None, pushN
                 lead_data.nome_cliente = pushName
                 extracted_data["nome_cliente"] = pushName
 
-        # Set idioma as default
+        # --- idioma padrão ---
         lead_data.idioma = "português"
         extracted_data["idioma"] = "português"
 
-        # Update ult_contato
+        # --- Último contato ---
         extracted_data["ult_contato"] = datetime.now().isoformat()
         lead_data.ult_contato = extracted_data["ult_contato"]
 
-        # Save to Supabase
+        # --- Persistência no Supabase ---
         await upsert_lead(remotejid, lead_data)
         logger.info(f"[{remotejid}] Extracted lead info: {extracted_data}")
         return json.dumps(extracted_data)
