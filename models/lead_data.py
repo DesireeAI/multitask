@@ -32,3 +32,4 @@ class LeadData(BaseModel):
     sintomas: Optional[str] = Field(None, description="Sintomas mencionados pelo paciente (ex.: dor de ouvido, zumbido)")
     clinic_id: Optional[str] = Field(None, description="ID da clínica")
     appointment_id: Optional[str] = None
+    

@@ -464,7 +464,7 @@ async def fetch_procedure_price(
     """
     Fetch procedure price from Klingo API.
     """
-    client: AsyncClient = await acreate_client(SUPABASE_URL, SUPABASE_KEY)  # Use acreate_client
+    client: AsyncClient = await acreate_client(SUPABASE_URL, SUPABASE_KEY)
     response = await client.table("clinics").select("klingo_app_token").eq("clinic_id", clinic_id).execute()
     if not response.data:
         logger.error(f"[{remotejid}] No klingo_app_token found for clinic_id: {clinic_id}")
