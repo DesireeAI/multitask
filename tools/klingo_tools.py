@@ -631,3 +631,193 @@ async def fetch_klingo_profissionais(clinic_id: str, remotejid: str, cbos: str =
     except Exception as e:
         logger.error(f"[{remotejid}] Error fetching profissionais: {str(e)}")
         return json.dumps({"error": f"Erro: {str(e)}"})
+
+@function_tool
+async def fetch_all_available_schedules(
+    clinic_id: str,
+    remotejid: str,
+    especialidade: Optional[str] = None,
+    exame: Optional[str] = None,
+    inicio: Optional[str] = None,
+    fim: Optional[str] = None,
+    crm: Optional[str] = None,
+    cnes: Optional[str] = None,
+    plano: Optional[str] = None,
+    revisao: Optional[str] = None,
+    adicao: Optional[str] = None,
+    remarcacao: Optional[str] = None,
+    subespecialidade: Optional[str] = None,
+    sexo: Optional[str] = None,
+    nascimento: Optional[str] = None
+) -> str:
+    """
+    Busca todos os horários disponíveis na agenda Klingo e retorna um array com os horários
+    no formato de timestamp padrão ISO 8601 utilizado no sistema multitask.
+    
+    Args:
+        clinic_id (str): ID da clínica
+        remotejid (str): ID do usuário WhatsApp para logging
+        especialidade (str, optional): CBOS da especialidade
+        exame (str, optional): Código do exame
+        inicio (str, optional): Data inicial da busca (YYYY-MM-DD)
+        fim (str, optional): Data final da busca (YYYY-MM-DD)
+        crm (str, optional): CRM do médico
+        cnes (str, optional): CNES da unidade
+        plano (str, optional): Filtro operadora/plano
+        revisao (str, optional): Indica se é consulta de revisão
+        adicao (str, optional): Indica se é busca adicional
+        remarcacao (str, optional): Indica se é remarcação
+        subespecialidade (str, optional): Subespecialidade do profissional
+        sexo (str, optional): Sexo do paciente
+        nascimento (str, optional): Data de nascimento do paciente (YYYY-MM-DD)
+    
+    Returns:
+        str: JSON string com array de horários disponíveis em formato ISO 8601
+    """
+    logger.debug(f"[{remotejid}] Calling fetch_all_available_schedules for clinic_id: {clinic_id}")
+    
+    klingo_app_token = await _get_klingo_app_token(clinic_id, remotejid)
+    if not klingo_app_token:
+        return json.dumps({"error": "Não foi possível obter o token da API Klingo para a clínica"})
+
+    # Se não informado início, busca a partir de hoje
+    if not inicio:
+        inicio = datetime.now().date().strftime("%Y-%m-%d")
+    
+    # Se não informado fim, busca até 10 dias a partir do início
+    if not fim:
+        try:
+            start_date = datetime.strptime(inicio, "%Y-%m-%d").date()
+            end_date = start_date + timedelta(days=10)
+            fim = end_date.strftime("%Y-%m-%d")
+        except ValueError:
+            logger.error(f"[{remotejid}] Invalid inicio date format: {inicio}")
+            return json.dumps({"error": "Formato de data inicial inválido. Use YYYY-MM-DD."})
+
+    try:
+        # Construir URL com parâmetros
+        url = "https://api-externa.klingo.app/api/agenda/horarios"
+        params = {
+            "inicio": inicio,
+            "fim": fim
+        }
+        
+        # Adicionar parâmetros opcionais se fornecidos
+        if especialidade:
+            params["especialidade"] = especialidade
+        if exame:
+            params["exame"] = exame
+        if crm:
+            params["crm"] = crm
+        if cnes:
+            params["cnes"] = cnes
+        if plano:
+            params["plano"] = plano
+        if revisao:
+            params["revisao"] = revisao
+        if adicao:
+            params["adicao"] = adicao
+        if remarcacao:
+            params["remarcacao"] = remarcacao
+        if subespecialidade:
+            params["subespecialidade"] = subespecialidade
+        if sexo:
+            params["sexo"] = sexo
+        if nascimento:
+            params["nascimento"] = nascimento
+
+        headers = {
+            "accept": "application/json",
+            "X-APP-TOKEN": klingo_app_token
+        }
+        
+        logger.debug(f"[{remotejid}] Sending request to Klingo API: {url} with params: {params}")
+        
+        async with httpx.AsyncClient() as client:
+            response = await client.get(url, params=params, headers=headers, timeout=30)
+            response.raise_for_status()
+            data = response.json()
+        
+        logger.debug(f"[{remotejid}] Klingo API response: {json.dumps(data, indent=2, ensure_ascii=False)}")
+        
+        if not data or not isinstance(data, dict):
+            logger.warning(f"[{remotejid}] Empty or invalid Klingo response")
+            return json.dumps({"error": "Nenhum horário disponível encontrado."})
+        
+        schedules = data.get("horarios", [])
+        professionals = data.get("profissionais", [])
+        
+        if not schedules:
+            logger.warning(f"[{remotejid}] No schedules found in Klingo response")
+            return json.dumps({"available_schedules": [], "total": 0})
+        
+        # Criar mapa de profissionais para facilitar consulta
+        professional_map = {}
+        if professionals:
+            professional_map = {
+                str(p["id"]): {
+                    "nome": p.get("nome", ""),
+                    "numero": p.get("numero", 0),
+                    "uf": p.get("uf", ""),
+                    "conselho": p.get("conselho", "")
+                } for p in professionals
+            }
+        
+        # Converter horários para formato ISO 8601 padrão do sistema multitask
+        available_schedules = []
+        for horario in schedules:
+            professional_id = str(horario.get("profissional", {}).get("id", ""))
+            professional_info = professional_map.get(professional_id, {})
+            
+            for slot_id, time in horario.get("horarios", {}).items():
+                # Criar timestamp ISO 8601 no formato usado pelo sistema
+                iso_datetime = f"{horario['data']}T{time}:00"
+                
+                # Validar formato de datetime
+                try:
+                    datetime.fromisoformat(iso_datetime)
+                except ValueError:
+                    logger.warning(f"[{remotejid}] Invalid datetime format: {iso_datetime}")
+                    continue
+                
+                schedule_entry = {
+                    "slot_id": slot_id,
+                    "timestamp": iso_datetime,
+                    "date": horario["data"],
+                    "time": time,
+                    "professional": {
+                        "id": professional_id,
+                        "name": horario.get("profissional", {}).get("nome", ""),
+                        "number": professional_info.get("numero", 0),
+                        "uf": professional_info.get("uf", ""),
+                        "conselho": professional_info.get("conselho", "")
+                    }
+                }
+                available_schedules.append(schedule_entry)
+        
+        # Ordenar por timestamp
+        available_schedules.sort(key=lambda x: x["timestamp"])
+        
+        result = {
+            "available_schedules": available_schedules,
+            "total": len(available_schedules),
+            "period": {
+                "start": inicio,
+                "end": fim
+            }
+        }
+        
+        logger.info(f"[{remotejid}] Found {len(available_schedules)} available schedules")
+        return json.dumps(result, ensure_ascii=False)
+    
+    except httpx.HTTPStatusError as e:
+        logger.error(f"[{remotejid}] Klingo API error: {str(e)}, Status: {e.response.status_code}")
+        if e.response.status_code == 403:
+            return json.dumps({"error": "Procedimento não identificado. Verifique os parâmetros de especialidade ou exame."})
+        elif e.response.status_code == 405:
+            return json.dumps({"error": "Entrada inválida. Verifique os parâmetros fornecidos."})
+        else:
+            return json.dumps({"error": f"Erro ao consultar agenda: {str(e)}"})
+    except Exception as e:
+        logger.error(f"[{remotejid}] Unexpected error in fetch_all_available_schedules: {str(e)}")
+        return json.dumps({"error": f"Erro inesperado: {str(e)}"})
