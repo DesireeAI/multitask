@@ -1,5 +1,5 @@
 #!/bin/sh
-'''exec' "/Users/renansilva/VS Code Workspace/multitask/.venv/bin/python" "$0" "$@"
+'''exec' "/Users/renansilva/VS Code Workspace/multitask/.venv/bin/python3.10" "$0" "$@"
 ' '''
 import sys
 from dotenv.__main__ import cli
