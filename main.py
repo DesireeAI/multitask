@@ -1,4 +1,5 @@
 from fastapi import FastAPI, Request, HTTPException, Depends
+from contextlib import asynccontextmanager
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -34,7 +35,27 @@ from utils.logging_setup import setup_logging
 # Initialize logging and global clients
 logger = setup_logging()
 client = AsyncOpenAI(api_key=OPENAI_API_KEY)
-app = FastAPI()
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Startup
+    logger.info("Disparando tarefa de lembrete de agendamentos...")
+    required_env_vars = [
+        "SUPABASE_URL", "SUPABASE_KEY", "SUPABASE_JWT_SECRET",
+        "OPENAI_API_KEY", "EVOLUTION_ADMIN_API_KEY", "EVOLUTION_API_URL", "WEBHOOK_URL"
+    ]
+    for var in required_env_vars:
+        if not os.getenv(var):
+            logger.error(f"Environment variable {var} is not set")
+            raise RuntimeError(f"Missing required environment variable: {var}")
+    asyncio.create_task(start_appointment_reminder())
+    
+    yield
+    
+    # Shutdown (caso necessário no futuro)
+    logger.info("Application shutdown")
+
+app = FastAPI(lifespan=lifespan)
 
 # Configuration for CORS middleware
 app.add_middleware(
@@ -804,18 +825,6 @@ async def verify_instance_endpoint(data: Dict, user: Dict = Depends(get_current_
         raise HTTPException(status_code=500, detail=f"Error verifying instance: {str(e)}")
 
 
-@app.on_event("startup")
-async def startup_event():
-    logger.info("Disparando tarefa de lembrete de agendamentos...")
-    required_env_vars = [
-        "SUPABASE_URL", "SUPABASE_KEY", "SUPABASE_JWT_SECRET",
-        "OPENAI_API_KEY", "EVOLUTION_ADMIN_API_KEY", "EVOLUTION_API_URL", "WEBHOOK_URL"
-    ]
-    for var in required_env_vars:
-        if not os.getenv(var):
-            logger.error(f"Environment variable {var} is not set")
-            raise RuntimeError(f"Missing required environment variable: {var}")
-    asyncio.create_task(start_appointment_reminder())
 
 @app.post("/webhook")
 async def webhook(request: Request):
